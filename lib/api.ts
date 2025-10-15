@@ -4,7 +4,7 @@ interface APIResponse {
 }
 
 export async function askNASA(question: string): Promise<APIResponse> {
-  const url = process.env.NEXT_PUBLIC_N8N_WEBHOOK_URL || "https://luckysoni10.app.n8n.cloud/webhook/nasa-qna"
+  const url = process.env.NEXT_PUBLIC_N8N_WEBHOOK_URL || "https://spores.app.n8n.cloud/webhook/nasa-qna"
   const t0 = performance.now()
 
   console.log("qa_submit", { question: question.substring(0, 100) })
