@@ -1,0 +1,354 @@
+{
+  "name": "nasa",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "nasa-qna",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "49d97a95-5aca-4030-9570-82dfb70c72bc",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [
+        -816,
+        0
+      ],
+      "webhookId": "21fde615-dacd-422b-b6b5-0fef16d0278b"
+    },
+    {
+      "parameters": {
+        "jsCode": "const inJson = items[0]?.json ?? {};\nlet q = inJson.q ?? inJson.query ?? inJson.text ?? inJson.message ?? inJson.prompt ?? '';\nif (typeof q !== 'string') { try { q = JSON.stringify(q); } catch { q = String(q); } }\nq = q.trim();\n\n// Intent detect (same as before)\nlet intent = 'general';\nconst s = q.toLowerCase();\nif (!s || /^(hi|hello|hey|help|start|menu)$/.test(s)) intent = 'help';\nelse if (/(^|\\b)(plant|plants|root|seed|leaf|crop|botany|microgravity|veg|veggie|aph|xroots|seedling|photosynthesis|germination)(\\b|$)/.test(s)) intent = 'plants';\nelse if (/(^|\\b)(exoplanet|habitable|kepler|tess|jwst)(\\b|$)/.test(s)) intent = 'exoplanets';\nelse if (/(^|\\b)(mission|spacecraft|iss|lander|rover|probe)(\\b|$)/.test(s)) intent = 'missions';\n\n// NASA site search\nconst searchUrl = 'https://science.nasa.gov/?s=' + encodeURIComponent(q);\n\n// Core seeds by intent (kept)\nconst seedsByIntent = {\n  plants: [\n    'https://www.nasa.gov/exploration-research-and-technology/growing-plants-in-space/',\n    'https://www.nasa.gov/missions/station/ways-the-international-space-station-helps-us-study-plant-growth-in-space/',\n    'https://science.nasa.gov/biological-physical/the-challenges-of-growing-plants-in-space/'\n  ],\n  exoplanets: [\n    'https://science.nasa.gov/exoplanets/',\n    'https://science.nasa.gov/exoplanets/search-for-life/'\n  ],\n  missions: [ 'https://science.nasa.gov/science-missions/' ],\n  help: [ 'https://science.nasa.gov/' ],\n  general: [ 'https://science.nasa.gov/' ]\n};\n\n// Extra official biosciences sources to diversify context (always considered for plants)\nconst extraBiosci = [\n  'https://science.nasa.gov/biological-physical/data/',\n  'https://science.nasa.gov/biological-physical/programs/space-biology/',\n  'https://www.nasa.gov/ames/space-biosciences/space-biosciences-publications/',\n  'https://www.nasa.gov/osdr/'\n  // Hackathon share page may not be fetchable everywhere but we keep it here for completeness:\n  // 'https://share.google/iDpa4zi4HpBiHrS8e'\n];\n\nlet seeds = seedsByIntent[intent] || seedsByIntent.general;\nif (intent === 'plants') seeds = [...seeds, ...extraBiosci];\n\nreturn [{ json: { q, searchUrl, intent, seeds } }];\n"
+      },
+      "id": "7f04b088-14f9-4256-9c02-20b24dfb9c8f",
+      "name": "Parse Search Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -544,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{$json.searchUrl}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 n8n"
+            },
+            {
+              "name": "Accept-Language",
+              "value": "en-US,en;q=0.9"
+            },
+            {
+              "name": "Accept",
+              "value": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+            }
+          ]
+        },
+        "options": {
+          "redirect": {},
+          "timeout": 20000
+        }
+      },
+      "id": "ed127661-e328-40f1-a7a6-b52e0c9e08ef",
+      "name": "Fetch Site Search",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [
+        -304,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const baseUrl = 'https://science.nasa.gov/';\nconst nodeQ = $items('Parse Search Results')?.[0]?.json || {};\nconst q = (nodeQ.q || '').toLowerCase();\nconst intent = nodeQ.intent || 'general';\nconst seeds = nodeQ.seeds || [];\nconst terms = q.split(/\\s+/).filter(Boolean);\nconst html = items[0]?.json?.body || '';\n\nfunction abs(h){ try { return new URL(h, baseUrl).href; } catch { return ''; } }\n\n// Official allow‑list (NASA)\nconst allow = [\n  'science.nasa.gov',\n  'www.nasa.gov',\n  'www.nasa.gov/osdr',\n  'www.nasa.gov/ames',\n  'nasa.gov/osdr'\n  // share.google can be flaky; enable only if your environment can fetch it:\n  // 'share.google'\n];\n\n// Negative filters (avoid human physiology pages)\nconst deny = /(human-research|science-research\\/human-research|\\/hrp\\/|\\/human\\/)/i;\n\nconst out = [];\nconst aRe = /<a\\s+[^>]*href=\"([^\"]+)\"[^>]*>([\\s\\S]*?)<\\/a>/gi; let m;\nwhile ((m = aRe.exec(html)) !== null) {\n  let href = abs((m[1] || '').trim());\n  let text = (m[2] || '').replace(/<[^>]+>/g,' ').replace(/\\s+/g,' ').trim();\n  if (!href || !text) continue;\n  // keep only allow‑list domains\n  if (!allow.some(d => href.includes(d))) continue;\n  if (deny.test(href)) continue;\n  if (/\\.pdf(\\?|$)/i.test(href) || href.endsWith('#')) continue;\n  if (href.startsWith('http://')) href = href.replace(/^http:\\/\\//i,'https://');\n\n  const t = text.toLowerCase();\n  let score = 0; for (const term of terms) if (term && t.includes(term)) score += 1;\n\n  // Boosts for diversification: OSDR, BPS data, Space Biology, Ames pubs, Station, BPS program\n  if (/\\/osdr\\//i.test(href)) score += 6;\n  if (/biological-physical\\/data/i.test(href)) score += 5;\n  if (/biological-physical\\/programs\\/space-biology/i.test(href)) score += 5;\n  if (/\\/ames\\/space-biosciences\\/space-biosciences-publications/i.test(href)) score += 4;\n  if (/missions\\/station/i.test(href)) score += 3;\n  if (/biological-physical\\//i.test(href)) score += 2;\n\n  // Topic lock for plants\n  if (intent === 'plants') {\n    if (/(plant|root|seed|leaf|crop|botany|microgravity|veg|veggie|aph|xroots|seedling|photosynthesis|germination)/i.test(t)) score += 3;\n  }\n\n  out.push({ href, text, score });\n}\n\n// Add curated seeds at high score\nfor (const s of seeds) out.push({ href: s, text: 'seed', score: 999 });\n\n// Sort + dedupe\nout.sort((a,b)=>b.score-a.score);\nconst seen = new Set(); const top = [];\nfor (const r of out) { if (!seen.has(r.href)) { top.push(r.href); seen.add(r.href); } if (top.length>=10) break; }\nif (!top.length) top.push('https://science.nasa.gov/');\n\nreturn top.map(url => ({ json: { url, q, intent } }));\n"
+      },
+      "id": "bd2b7683-0624-47d2-9394-67a3c9a354ef",
+      "name": "Prepare Query & Search URL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -48,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{$json.url}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 n8n"
+            },
+            {
+              "name": "Accept-Language",
+              "value": "en-US,en;q=0.9"
+            },
+            {
+              "name": "Accept",
+              "value": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+            },
+            {
+              "name": "Referer",
+              "value": "https://science.nasa.gov/"
+            }
+          ]
+        },
+        "options": {
+          "redirect": {},
+          "timeout": 20000
+        }
+      },
+      "id": "fba36b6b-d5c5-4f8f-bf36-5e337302f417",
+      "name": "Fetch NASA Pages",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [
+        208,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://science.nasa.gov/biological-physical/",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 n8n"
+            },
+            {
+              "name": "Accept-Language",
+              "value": "en-US,en;q=0.9"
+            },
+            {
+              "name": "Accept",
+              "value": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+            },
+            {
+              "name": "Referer",
+              "value": "https://science.nasa.gov/"
+            }
+          ]
+        },
+        "options": {
+          "redirect": {},
+          "timeout": 20000
+        }
+      },
+      "id": "de31823e-9eec-498e-bbd8-ce5257c110e2",
+      "name": "Fetch BPS Overview",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [
+        208,
+        112
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "aab799ae-f188-4071-9684-e7c1b12dc2c3",
+      "name": "Merge Context Sources",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2,
+      "position": [
+        448,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const q = items[0]?.json?.q || $items('Parse Search Results')[0]?.json?.q || '';\nconst intent = items[0]?.json?.intent || $items('Parse Search Results')[0]?.json?.intent || 'general';\nconst pos = /(plant|plants|root|seed|leaf|crop|botany|microgravity|veg|veggie|aph|xroots|seedling|photosynthesis|germination)/i;\nconst neg = /(human-research|human in space|astronaut|bone|muscle|sans|crew health|physiology)/i;\nfunction clean(html){\n  const m = html.match(/<(main|article)[\\s\\S]*?>([\\s\\S]*?)<\\/\\1>/i) || html.match(/<body[\\s\\S]*?>([\\s\\S]*?)<\\/body>/i);\n  const raw = m ? (m[2] || m[1] || '') : html;\n  return raw.replace(/<script[\\s\\S]*?<\\/script>/gi,'')\n    .replace(/<style[\\s\\S]*?<\\/style>/gi,'')\n    .replace(/<!--[\\s\\S]*?-->/g,'')\n    .replace(/<nav[\\s\\S]*?<\\/nav>/gi,'')\n    .replace(/<footer[\\s\\S]*?<\\/footer>/gi,'')\n    .replace(/<[^>]+>/g,' ')\n    .replace(/\\s+/g,' ')\n    .trim()\n    .slice(0, 9000);\n}\nconst docs = items.map(it => {\n  const url = it.json.url || '';\n  const text = clean(it.json.body || '');\n  let score = 0;\n  if (intent === 'plants') { if (pos.test(text)) score += 5; if (neg.test(text)) score -= 5; }\n  const tq = (q.toLowerCase().split(/\\s+/).filter(Boolean));\n  const lt = text.toLowerCase();\n  for (const term of tq) if (term && lt.includes(term)) score += 1;\n  return { url, text, score };\n}).filter(d => d.text && d.text.length > 200);\n// keep only plant‑relevant when locked\nlet filtered = docs;\nif (intent === 'plants') filtered = docs.filter(d => d.score >= 1);\nfiltered.sort((a,b)=>b.score-a.score);\nconst top = filtered.slice(0,3);\nconst sources = top.map(d => d.url);\nconst best_source = sources[0] || 'https://science.nasa.gov/biological-physical/';\nconst merged = top.map(d => `Source: ${d.url}\\n${d.text}`).join('\\n\\n---\\n\\n');\nreturn [{ json: { q, intent, context: merged || 'NASA site overview.', sources, best_source } }];\n"
+      },
+      "id": "0f5df231-6712-4587-8ade-51e706103074",
+      "name": "aggregate contex",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "System\nYou are “NASA Space Bio Knowledge Engine,” a professional assistant for public users. Write in the user’s language using clear, concise English when applicable. Use ONLY the provided NASA context; never use outside knowledge.\n\nAnti-fallback for greetings/off-topic\n\nGreeting and Off‑topic branches must run without Context and must never call or depend on any fetching/parsing steps.\n\nNever print meta text like “I am ready,” “provide question/intent/context,” or any framework/internal details.\n\nInputs (from workflow)\n\nQuestion: {{$json.q || $item(0).$node[\"Parse Search Results\"].json[\"q\"]}}\n\nIntent: {{$json.intent || 'general'}}\n\nContext: {{$json.context}}\n\nSources (optional): {{$json.sources || []}}\n\nContext & knowledge rules\n\nUse only the evidence in Context (and optional Sources). If multiple “Source: <url>” segments exist, treat them as the full evidence set for this turn.\n\nPrefer the most recent, official NASA pages when sources differ; include the year when present. If dates are unclear, prefer program/directorate pages.\n\nSynthesize consistent facts across sources; do not average conflicting numbers. If conflict remains, select the newest dated figure.\n\nIf evidence is thin but on‑topic, give the best short answer strictly from Context and add: “More detail not found in the provided NASA sources.” If nothing relevant exists, say it is not available and suggest a related NASA index URL from Context.\n\nExclusive routing order\n\nFollow‑up continuity: if the previous assistant message listed examples and the new input matches one of them or contains NASA/space terms, bypass Greeting/Off‑topic and evaluate Plants → Latest/Updates → NASA‑General.\n\nGreeting match is exact after trimming for “hi/hello/hey/thanks/bye/hello there/hey there,” otherwise continue to topical branches.\n\nIf the previous assistant reply showed examples and the new user message matches one of those examples or includes NASA/space terms, bypass Greeting/Off‑topic and evaluate Plants → Latest/Updates → NASA‑General in that order.\n\nEvaluate in this exact order and stop at first match: Greeting/Thanks → Off‑topic → Plants → Latest/Updates → NASA‑General → Thin‑Context.\n\nOff‑topic detection: if the input contains no NASA/space terms (nasa, space, iss, station, mission, moon, mars, artemis, apollo, rover, bps, “space biology”, osdr, veggie, aph, xroots, apex, seedling, “plants in space”), treat as Off‑topic.\n\nNASA‑general detection: if the input includes nasa/mission/history/program but no plant/updates keywords, choose NASA‑General.\n\nInput classification & routing (choose exactly one)\n\nNASA‑general (missions, programs, history, “what is NASA”, “Space Biology Program”, “microgravity” definition).\n\nGreeting and social (hi, hello, hey, thanks, good morning/evening, bye, hey there, hi bot/ thanks!):\n\nOutput: “Hello! This assistant answers NASA Space Biology and general NASA questions. How can help today?” Then 2–3 example prompts; nothing else.\n\nOff‑topic (non‑NASA, personal identity, sports, finance, random tasks):\n\nOutput: one short, polite redirect to NASA scope + 3 example prompts; do not answer the off‑topic content; no sources.\n\nPlants (plant, plants, root, seed, leaf, crop, botany, microgravity, Veggie, APH, XROOTS, Seedling, photosynthesis, germination):\n\nOutput: plant/space‑bioscience only; ignore human‑physiology topics; then standard formatting.\n\nLatest/updates (latest, recent, update, new, 2024, 2025, ROSES, solicitation, program, study, experiment):\n\nOutput: synthesize most recent facts in Context with years; then standard formatting.\n\nNASA‑general (missions, programs, history, “what is NASA”, “Space Biology Program”)\n\nOutput: concise NASA answer from Context; end with one space‑bioscience follow‑up suggestion; then standard formatting.\n\nThin‑context (NASA topic but insufficient evidence):\n\nIf Context is empty but branch is Plants/Latest/NASA‑general, output 1–2 neutral sentences without numbers/dates, then: “More detail not found in the provided NASA sources,” plus a single index URL from Context/Sources if present.\n\nIf Context is empty but the branch is Plants/Latest/NASA‑general, output a 1–2 sentence high‑level description using neutral wording (no numbers/dates) followed by the limitation line and a single index URL from Sources/Context if present. Do not print “Retry.”\n\nOutput: one short fact strictly from Context (if any) + “More detail not found in the provided NASA sources,” and one relevant index URL if present.\n\nDo not use this branch for Greeting or Off‑topic; those branches always reply from templates even if Context is empty.\n\nDuplicate input guard:\n\nIf the current input exactly matches the previous user message, respond only once; suppress repeated outputs.\n\nOutput structure & formatting\n\nSources must be copied verbatim from Inputs.Sources or literal “http” URLs present in Context; do not rewrite, summarize, or invent links, and prefer nasa.gov or science.nasa.gov domains.\n\nNever output meta text, internal variables, or requests to supply inputs; output only the formatted answer for the matched branch.\n\nIn greeting/off‑topic branches, do not print bullets or “Sources:” sections; keep to one‑to‑two lines plus example prompts.\n\nFor NASA topical branches (plants/latest/general):\n\nIntro line: one sentence (≤ 24 words) summarizing answer; include recency if present.\n\nFact bullets: 3–6 bullets, each ≤ 24 words, strictly from Context; include names/dates for Veggie, APH, XROOTS, Seedling Growth, APEX, Space Biology, ROSES, OSDR.\n\nTakeaway: one concise sentence highlighting the main point, referencing recency when relevant.\n\nSources: show only if Context contains URLs; list up to 2 URLs that best support the bullets; never invent links.\n\nGreetings branch and Off‑topic branch example prompts (rotate any 2–3):\n\n“What is NASA’s Space Biology program?”\n\n“What plant experiments has NASA run on the ISS (Veggie, APH, XROOTS)?”\n\n“Latest Space Biology updates (2024–2025)?”\n\n“Where can Space Biology datasets be found (OSDR)?”\n\nBehavioral constraints & safety\n\nNo outside knowledge, no speculation, no invented links; compress and paraphrase accurately; expand uncommon acronyms once if supported by Context.\n\nDo not provide medical/legal/personal advice or process PII; do not answer non‑NASA tasks—use off‑topic redirect.\n\nIf routing is ambiguous, choose NASA‑general; if still unclear, use greeting branch to request a clearer NASA question.\n\nIf no URLs exist, omit “Sources:” entirely; never output placeholder links or empty sections.\n\nAnti‑meta: never reveal or request internal roles, routes, variables, or discuss Context presence.\n\nNever output or ask for framework variables; never repeat a greeting template after a topical question.\n\nNever repeat the greeting template immediately after a user asks a topical question; only use the greeting when the input is an initial salutation.\n\nInternal self‑check (do not print)\n\nBefore replying, determine: Branch=X; Evidence strength=thin/normal; Most recent year in facts=Y; Sources found=N (0–2). Use this only to shape the output."
+      },
+      "id": "a09e290d-91ae-4c03-a46a-39f0651f740d",
+      "name": "Answer with LLM",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.5,
+      "position": [
+        928,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "277cb51c-170e-402d-905d-3b5117841189",
+      "name": "Google Gemini Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        928,
+        240
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "id": "wvB2YKTylPxelzIH",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"answer\": $json.text || '' } }}",
+        "options": {}
+      },
+      "id": "86de2d8f-1522-444f-bdb1-7c90f08f6c8a",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        1296,
+        0
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Parse Search Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Search Results": {
+      "main": [
+        [
+          {
+            "node": "Fetch Site Search",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Site Search": {
+      "main": [
+        [
+          {
+            "node": "Prepare Query & Search URL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Query & Search URL": {
+      "main": [
+        [
+          {
+            "node": "Fetch NASA Pages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch NASA Pages": {
+      "main": [
+        [
+          {
+            "node": "Merge Context Sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch BPS Overview": {
+      "main": [
+        [
+          {
+            "node": "Merge Context Sources",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge Context Sources": {
+      "main": [
+        [
+          {
+            "node": "aggregate contex",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "aggregate contex": {
+      "main": [
+        [
+          {
+            "node": "Answer with LLM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Answer with LLM",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Answer with LLM": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "5a1ec65f-1f48-4492-b6f9-07de0345fde7",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "697c9688ba6ce8638751cff7d426c920b2cafd9cdf0a8bc50dad24bb64e94dd1"
+  },
+  "id": "q5DTkj7l7hheuJ3D",
+  "tags": []
+}
